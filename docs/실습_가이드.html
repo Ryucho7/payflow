@@ -1,0 +1,122 @@
+<!doctype html><html lang="ko" id="top"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PayFlow · 단계별 실습</title><style>
+/* 학습 차례와 본문을 분리하고 좁은 화면에서는 차례를 접는다. */
+*{box-sizing:border-box}body{margin:0;background:#f7f9f9;color:#172e36;font:17px/1.8 Pretendard,"Malgun Gothic",sans-serif;word-break:keep-all;overflow-wrap:anywhere}main{display:grid;grid-template-columns:278px minmax(0,754px);gap:6%;max-width:1180px;padding:0 24px;margin:auto}aside{position:sticky;top:0;height:100vh;overflow:auto;padding:24px 10px 16px 0}summary,a,b,small{color:#2846aa;font-weight:700}summary{cursor:pointer}a{text-underline-offset:5px}aside a{display:block;text-decoration:none;padding:7px;font-size:15px;color:#304b54}aside b{margin-right:6px}aside a:hover,aside a.done{background:#dcecdf}header{padding:60px 0 40px}h1,h2{line-height:1.34;letter-spacing:-.05em;font-size:clamp(32px,4vw,48px);margin:8px 0}h2{font-size:30px}header a{display:inline-block;margin:10px 20px 0 0}header a:first-of-type{padding:10px 18px;background:#2846aa;color:white;border-radius:12px;text-decoration:none}section{padding:36px 0 56px;border-top:2px solid #cfdbd9}.source{padding:18px 20px;border-radius:12px;background:#173334;color:#fff}.source a{color:#a6efd8;font-size:15px}pre{white-space:pre-wrap;word-break:break-word;margin-bottom:0;font:14px/1.7 Consolas,monospace}.task{background:#fdf1d1;margin:20px 0;padding:16px 20px;border-radius:12px}.task p{margin:6px 0}.go{display:flex;align-items:center;justify-content:space-between}.go>*{padding:10px 0}input{width:18px;height:18px;accent-color:#2846aa}progress{width:100%;accent-color:#2846aa}
+@media(max-width:850px){main{display:block;padding:0 16px}aside{background:#f7f9f9;height:auto;max-height:65vh;padding:12px 0 0;border-bottom:1px solid #cfdbd9}aside a{padding:11px}progress{height:7px}header{padding:32px 0}html{scroll-padding-top:80px}}
+@media print{aside,.go{display:none}main{display:block}section{break-inside:avoid}.source{color:#111;background:white}.source a{color:#164831}pre{font-size:10pt}}
+</style></head><body><main><aside><details open><summary>PayFlow 목차 · <span></span></summary><a href="#s1"><b>01</b> 가상 지갑</a><a href="#s2"><b>02</b> 복식 원장</a><a href="#s3"><b>03</b> 불변 거래 기록</a><a href="#s4"><b>04</b> 입력 검증과 상대 계정</a><a href="#s5"><b>05</b> 동시 거래</a><a href="#s6"><b>06</b> 멱등성</a><a href="#s7"><b>07</b> 송금</a><a href="#s8"><b>08</b> 가상 QR 결제</a><a href="#s9"><b>09</b> 부분 환불</a><a href="#s10"><b>10</b> 이상 거래 규칙</a><a href="#s11"><b>11</b> 조회 모델과 재구성</a><a href="#s12"><b>12</b> 한국시간 일별 대사</a></details><progress value="0" max="12"></progress></aside>
+<article><header><small>Ryucho7 · 12단계 실습</small><h1>친구에게 보낸 5천 포인트는 어디에 기록될까요?</h1><p>공개판은 같은 탭에서만 원장을 유지합니다. 로컬은 PostgreSQL 트랜잭션으로 동시 쓰기를 처리합니다. 실제 금융 계좌·현금·카드·다른 사용자에게 연결하지 않습니다.</p><a href="https://ryucho7.github.io/payflow/">체험 시작 ↗</a><a href="https://github.com/Ryucho7/payflow">소스와 실행 방법</a></header><section id="s1"><small>PayFlow　/　01단계</small><h2>가상 지갑</h2>
+        <p>잔액 0에서 시작합니다. 충전소와 내 지갑, 두 친구와 카페 계정은 같은 연습 공간 안의 가상 계정입니다.</p><div class="source"><a href="https://github.com/Ryucho7/payflow/blob/19b03e66480693e787aa9b577511d0fb5e9afb40/src/main/java/io/github/ryucho7/payflow/Wallet.java#L14-L19">Wallet.java · 14–19행 ↗</a><pre>    public record Order(UUID id,String kind,int amount,UUID original,String target) {}
+    private final JdbcTemplate db;
+    public Wallet(JdbcTemplate db){this.db=db;}
+
+    /** 세션의 원장과 조회 잔액, 분개 합계가 같은 시점인지 확인한다. */
+    @GetMapping(&quot;/state&quot;)</pre></div>
+        <div class="task"><b>직접 확인하기</b><p>충전 30,000 P를 확정하고 내 지갑과 충전소 숫자를 확인하세요.</p></div>
+        <div class="go"><label><input type="checkbox"> 학습 완료</label><a href="#s2">다음 단계</a></div></section><section id="s2"><small>PayFlow　/　02단계</small><h2>복식 원장</h2>
+        <p>SettlementFlow는 정산 대상 금액을 모았습니다. 이번에는 각 거래를 출발과 도착이 있는 한 행으로 남기고 반대 부호의 두 분개로 풀어냅니다.</p><div class="source"><a href="https://github.com/Ryucho7/payflow/blob/19b03e66480693e787aa9b577511d0fb5e9afb40/src/main/resources/schema.sql#L13-L18">schema.sql · 13–18행 ↗</a><pre>create or replace view entries as
+ select owner,id,seq,at,src account,-amount delta from journal
+ union all select owner,id,seq,at,dst,amount from journal;
+-- 조회용 잔액은 원장에서 다시 만들 수 있다.
+create table if not exists balances(owner text, account text, points bigint not null,primary key(owner,account));
+create table if not exists audit(owner text, id uuid, reason text, at timestamptz default now());</pre></div>
+        <div class="task"><b>직접 확인하기</b><p>충전 직후 전 계정 합계가 0인 이유를 설명하세요.</p></div>
+        <div class="go"><label><input type="checkbox"> 학습 완료</label><a href="#s3">다음 단계</a></div></section><section id="s3"><small>PayFlow　/　03단계</small><h2>불변 거래 기록</h2>
+        <p>금액을 직접 수정하지 않고 반대 방향의 환불을 새 거래로 추가합니다. 변경 차단 트리거는 DB 관리자까지 막는 감사 체계는 아닙니다.</p><div class="source"><a href="https://github.com/Ryucho7/payflow/blob/19b03e66480693e787aa9b577511d0fb5e9afb40/src/main/resources/schema.sql#L11-L16">schema.sql · 11–16행 ↗</a><pre>create or replace function immutable() returns trigger language plpgsql as &#x27;begin raise exception &#x27;&#x27;append only&#x27;&#x27;; end;&#x27;;
+create or replace trigger protect_journal before update or delete on journal for each row execute function immutable();
+create or replace view entries as
+ select owner,id,seq,at,src account,-amount delta from journal
+ union all select owner,id,seq,at,dst,amount from journal;
+-- 조회용 잔액은 원장에서 다시 만들 수 있다.</pre></div>
+        <div class="task"><b>직접 확인하기</b><p>환불 이후에도 결제 행이 보이는지 확인하세요.</p></div>
+        <div class="go"><label><input type="checkbox"> 학습 완료</label><a href="#s4">다음 단계</a></div></section><section id="s4"><small>PayFlow　/　04단계</small><h2>입력 검증과 상대 계정</h2>
+        <p>서버가 거래 유형에서 출금과 입금 계정을 결정합니다. 대상은 두 친구와 정해진 카페로 한정합니다.</p><div class="source"><a href="https://github.com/Ryucho7/payflow/blob/19b03e66480693e787aa9b577511d0fb5e9afb40/src/main/java/io/github/ryucho7/payflow/Wallet.java#L43-L48">Wallet.java · 43–48행 ↗</a><pre>    static String destination(Order o){
+        if(o==null||o.kind()==null||o.amount()&lt;1||o.amount()&gt;100000||
+           (&quot;REFUND&quot;.equals(o.kind())!=(o.original()!=null))||
+           (!&quot;SEND&quot;.equals(o.kind())&amp;&amp;o.target()!=null))throw new ResponseStatusException(BAD_REQUEST);
+        return switch(o.kind()){
+            case &quot;TOPUP&quot;,&quot;REFUND&quot; -&gt; &quot;me&quot;;</pre></div>
+        <div class="task"><b>직접 확인하기</b><p>일반 송금으로 충전소에 돈을 보내는 입력을 왜 거부하는지 보세요.</p></div>
+        <div class="go"><label><input type="checkbox"> 학습 완료</label><a href="#s5">다음 단계</a></div></section><section id="s5"><small>PayFlow　/　05단계</small><h2>동시 거래</h2>
+        <p>TicketFlow가 좌석을 잠그듯 한 지갑의 쓰기를 직렬화합니다. 잔액 검사와 차감 사이에 다른 처리가 끼어들지 않습니다.</p><div class="source"><a href="https://github.com/Ryucho7/payflow/blob/19b03e66480693e787aa9b577511d0fb5e9afb40/src/main/java/io/github/ryucho7/payflow/Wallet.java#L64-L69">Wallet.java · 64–69행 ↗</a><pre>        db.query(&quot;select pg_advisory_xact_lock(hashtextextended(?,0))&quot;,rs-&gt;{},user);
+        var prev=db.queryForList(&quot;select * from journal where owner=? and id=?&quot;,user,id);
+        if(!prev.isEmpty()){
+            var r=prev.getFirst();
+            if(!o.kind().equals(r.get(&quot;kind&quot;))||!dst.equals(r.get(&quot;dst&quot;))||
+                !Objects.equals(o.original(),r.get(&quot;original&quot;))||!Objects.equals(o.amount(),r.get(&quot;amount&quot;)))</pre></div>
+        <div class="task"><b>직접 확인하기</b><p>테스트의 열두 요청에서 거래 한 줄만 기록되는지 확인하세요.</p></div>
+        <div class="go"><label><input type="checkbox"> 학습 완료</label><a href="#s6">다음 단계</a></div></section><section id="s6"><small>PayFlow　/　06단계</small><h2>멱등성</h2>
+        <p>같은 번호와 같은 내용이면 처음 만든 내역을 사용합니다. 다른 금액으로 바꿔 보내면 충돌합니다. 응답이 불확실하면 조회가 먼저입니다.</p><div class="source"><a href="https://github.com/Ryucho7/payflow/blob/19b03e66480693e787aa9b577511d0fb5e9afb40/src/main/java/io/github/ryucho7/payflow/Wallet.java#L66-L71">Wallet.java · 66–71행 ↗</a><pre>        if(!prev.isEmpty()){
+            var r=prev.getFirst();
+            if(!o.kind().equals(r.get(&quot;kind&quot;))||!dst.equals(r.get(&quot;dst&quot;))||
+                !Objects.equals(o.original(),r.get(&quot;original&quot;))||!Objects.equals(o.amount(),r.get(&quot;amount&quot;)))
+                throw new ResponseStatusException(CONFLICT);
+            return snapshot(user);</pre></div>
+        <div class="task"><b>직접 확인하기</b><p>tests/check.py의 같은 번호, 다른 금액 검사를 찾으세요.</p></div>
+        <div class="go"><label><input type="checkbox"> 학습 완료</label><a href="#s7">다음 단계</a></div></section><section id="s7"><small>PayFlow　/　07단계</small><h2>송금</h2>
+        <p>충전한 포인트 안에서만 보낼 수 있습니다. 내 지갑과 친구의 지갑은 하나의 트랜잭션에서 갱신합니다.</p><div class="source"><a href="https://github.com/Ryucho7/payflow/blob/19b03e66480693e787aa9b577511d0fb5e9afb40/src/main/java/io/github/ryucho7/payflow/Wallet.java#L101-L106">Wallet.java · 101–106행 ↗</a><pre>        change(user,src,-o.amount());
+        change(user,dst,o.amount());
+        return snapshot(user);
+    }
+    /** 분개와 잔액 반영은 반드시 같은 트랜잭션에서 처리한다. */
+    private void change(String u,String account,int amount){</pre></div>
+        <div class="task"><b>직접 확인하기</b><p>민지에게 5,000 P를 보내고 내 지갑이 25,000 P인지 보세요.</p></div>
+        <div class="go"><label><input type="checkbox"> 학습 완료</label><a href="#s8">다음 단계</a></div></section><section id="s8"><small>PayFlow　/　08단계</small><h2>가상 QR 결제</h2>
+        <p>화면에 만든 연습용 QR의 픽셀을 직접 읽습니다. 카페 식별자와 요청액을 비교하고 확인을 한 번 더 받습니다. 실제 PG를 호출하지 않습니다.</p><div class="source"><a href="https://github.com/Ryucho7/payflow/blob/19b03e66480693e787aa9b577511d0fb5e9afb40/ui/main.tsx#L77-L82">main.tsx · 77–82행 ↗</a><pre>   const pixels=canvas.getContext(&#x27;2d&#x27;)!.getImageData(0,0,canvas.width,canvas.height)
+   const data=jsQR(pixels.data,pixels.width,pixels.height)?.data
+   if(data!==&#x27;PAYFLOW-DEMO:CAFE:&#x27;+n)return say(&#x27;QR의 금액과 입력한 금액을 확인하세요.&#x27;)
+  }
+  if((kind===&#x27;PAY&#x27;||kind===&#x27;SEND&#x27;)&amp;&amp;n&gt;balance)return say(&#x27;잔액이 부족해요. 먼저 충전하세요.&#x27;)
+  if(kind===&#x27;REFUND&#x27;&amp;&amp;(!original||n&gt;left(s.rows,original.id)))return say(&#x27;환불 가능한 금액을 확인하세요.&#x27;)</pre></div>
+        <div class="task"><b>직접 확인하기</b><p>카페에서 4,500 P 결제를 확정하세요. 외부 결제 앱은 필요 없습니다.</p></div>
+        <div class="go"><label><input type="checkbox"> 학습 완료</label><a href="#s9">다음 단계</a></div></section><section id="s9"><small>PayFlow　/　09단계</small><h2>부분 환불</h2>
+        <p>원 거래 금액에서 앞서 돌려준 합계를 뺍니다. 같은 방문자의 같은 결제 번호만 허용하고 송금은 환불할 수 없습니다.</p><div class="source"><a href="https://github.com/Ryucho7/payflow/blob/19b03e66480693e787aa9b577511d0fb5e9afb40/src/main/java/io/github/ryucho7/payflow/Wallet.java#L82-L87">Wallet.java · 82–87행 ↗</a><pre>                select coalesce(sum(case when id=? and kind=&#x27;PAY&#x27; then amount
+                when original=? then -amount else 0 end),0) from journal where owner=?
+                &quot;&quot;&quot;,Long.class,o.original(),o.original(),user);
+            if(available&lt;o.amount())throw new ResponseStatusException(CONFLICT);
+        }
+        if(src.equals(&quot;me&quot;)&amp;&amp;db.queryForObject(</pre></div>
+        <div class="task"><b>직접 확인하기</b><p>1,000 P를 환불한 뒤 3,501 P 환불이 차단되는지 확인하세요.</p></div>
+        <div class="go"><label><input type="checkbox"> 학습 완료</label><a href="#s10">다음 단계</a></div></section><section id="s10"><small>PayFlow　/　10단계</small><h2>이상 거래 규칙</h2>
+        <p>최근 1분간 출금이 다섯 건이면 추가 요청을 거절하고 감사 테이블에 적습니다. 실습용 빈도 규칙 하나이며 금융 사기 탐지 모델은 아닙니다.</p><div class="source"><a href="https://github.com/Ryucho7/payflow/blob/19b03e66480693e787aa9b577511d0fb5e9afb40/src/main/java/io/github/ryucho7/payflow/Wallet.java#L92-L97">Wallet.java · 92–97행 ↗</a><pre>            select count(*) from journal where owner=? and src=&#x27;me&#x27; and at&gt;clock_timestamp()-interval &#x27;1 minute&#x27;
+            &quot;&quot;&quot;,Long.class,user)&gt;=5){
+            db.update(&quot;insert into audit(owner,id,reason) values(?,?,&#x27;FREQUENCY&#x27;)&quot;,user,id);
+            var result=new HashMap&lt;&gt;(snapshot(user));
+            result.put(&quot;rejected&quot;,true);
+            return result;</pre></div>
+        <div class="task"><b>직접 확인하기</b><p>제한된 요청이 원장에는 없어도 감사 기록에 남는지 테스트를 보세요.</p></div>
+        <div class="go"><label><input type="checkbox"> 학습 완료</label><a href="#s11">다음 단계</a></div></section><section id="s11"><small>PayFlow　/　11단계</small><h2>조회 모델과 재구성</h2>
+        <p>원장에서 잔액을 다시 계산하고 별도 잔액 테이블과 비교합니다. 조회와 기록 책임을 분리했으며 같은 DB에서 일치 여부를 확인합니다.</p><div class="source"><a href="https://github.com/Ryucho7/payflow/blob/19b03e66480693e787aa9b577511d0fb5e9afb40/src/main/java/io/github/ryucho7/payflow/Wallet.java#L31-L36">Wallet.java · 31–36행 ↗</a><pre>        var rebuilt=new TreeMap&lt;String,Long&gt;();
+        db.queryForList(&quot;select account,sum(delta) total from entries where owner=? group by account&quot;,user)
+            .forEach(row-&gt;rebuilt.put((String)row.get(&quot;account&quot;),((Number)row.get(&quot;total&quot;)).longValue()));
+        var daily=db.queryForList(&quot;&quot;&quot;
+            select (at at time zone &#x27;Asia/Seoul&#x27;)::date as &quot;day&quot;,sum(delta) net,
+            sum(abs(delta))/2 volume from entries where owner=? group by 1 order by 1 desc</pre></div>
+        <div class="task"><b>직접 확인하기</b><p>지갑 거래 내역을 유형별로 걸러도 전체 잔액이 바뀌지 않는지 확인하세요.</p></div>
+        <div class="go"><label><input type="checkbox"> 학습 완료</label><a href="#s12">다음 단계</a></div></section><section id="s12"><small>PayFlow　/　12단계</small><h2>한국시간 일별 대사</h2>
+        <p>거래 시각을 서울 기준 날짜로 나눕니다. 양쪽 분개 절댓값을 더하면 두 배가 되므로 2로 나누어 총액을 구합니다.</p><div class="source"><a href="https://github.com/Ryucho7/payflow/blob/19b03e66480693e787aa9b577511d0fb5e9afb40/src/main/java/io/github/ryucho7/payflow/Wallet.java#L35-L40">Wallet.java · 35–40행 ↗</a><pre>            select (at at time zone &#x27;Asia/Seoul&#x27;)::date as &quot;day&quot;,sum(delta) net,
+            sum(abs(delta))/2 volume from entries where owner=? group by 1 order by 1 desc
+            &quot;&quot;&quot;,user);
+        return Map.of(&quot;rows&quot;,rows,&quot;balances&quot;,balances,&quot;ok&quot;,rebuilt.equals(balances)&amp;&amp;
+            rebuilt.values().stream().mapToLong(l-&gt;l).sum()==0,&quot;days&quot;,daily,
+            &quot;alerts&quot;,db.queryForObject(&quot;select count(*) from audit where owner=?&quot;,Long.class,user));</pre></div>
+        <div class="task"><b>직접 확인하기</b><p>30,000 충전, 5,000 송금, 4,500 결제, 1,000 환불이면 잔액 21,500 P, 누적 거래량 40,500 P, 차이 0입니다.</p></div>
+        <div class="go"><label><input type="checkbox"> 학습 완료</label><a href="#top">처음으로</a></div></section></article></main>
+<script>
+// 프로젝트별로 진도만 기록한다. 예매·주문·결제 정보에 접근하지 않는다.
+const checks=[...document.querySelectorAll('input')],nav=[...document.querySelectorAll('aside a')],toc=document.querySelector('details')
+const compact=()=>innerWidth<=850
+if(compact())toc.open=false
+function sync(){
+ let done=checks.filter(el=>el.checked).length
+ document.querySelector('progress').value=done
+ document.querySelector('summary span').textContent=done+' / '+checks.length
+ checks.forEach((el,i)=>nav[i].classList.toggle('done',el.checked))
+}
+checks.forEach((el,i)=>{
+ const key='PayFlow.guide.'+i
+ try{el.checked=localStorage.getItem(key)==='1'}catch{}
+ el.onchange=()=>{try{localStorage.setItem(key,el.checked?'1':'0')}catch{}sync()}
+ nav[i].onclick=()=>{if(compact())toc.open=false}
+});sync()
+</script></body></html>
