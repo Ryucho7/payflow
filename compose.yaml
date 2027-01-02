@@ -3,10 +3,11 @@ name: payflow
 services:
   db:
     image: postgres:17-alpine
+    secrets: [LAB_SECRET]
     environment:
       POSTGRES_USER: lab
       POSTGRES_DB: lab
-      POSTGRES_PASSWORD: ${LAB_SECRET:?실습용 난수를 설정하세요}
+      POSTGRES_PASSWORD_FILE: /run/secrets/LAB_SECRET
     tmpfs: [/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD-SHELL","pg_isready -U lab -d lab -h 127.0.0.1"]
@@ -14,8 +15,14 @@ services:
       retries: 40
   app:
     build: .
+    secrets: [{source: LAB_SECRET, target: LAB_SECRET}]
     environment:
-      LAB_SECRET: ${LAB_SECRET}
+      SPRING_CONFIG_IMPORT: "configtree:/run/secrets/"
     ports: ["127.0.0.1:18412:8080"]
     depends_on:
       db: {condition: service_healthy}
+
+# 입력은 기존 셸 또는 --env-file에서 받는다. 필수값이 비면 Compose 검증을 중단한다.
+secrets:
+  LAB_SECRET:
+    environment: ${LAB_SECRET:+LAB_SECRET}
